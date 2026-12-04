@@ -42,6 +42,26 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
   // Get league-specific movies per auction setting (default 2)
   const maxMoviesPerTeam = league?.movies_per_auction ?? 2;
 
+  // Load per-team budgets up front so we can cap wins at what each team can
+  // actually afford. Teams are allowed to submit bids whose combined max-win
+  // total exceeds their budget (see the auction UI, final-auction behavior);
+  // the real constraint lives here — a team can never win movies whose
+  // winning_bid sum would exceed their current budget_remaining.
+  const { data: leagueTeams } = await supabase
+    .from('teams')
+    .select('id, budget_remaining')
+    .eq('league_id', leagueId);
+  const teamBudgets = new Map<string, number>();
+  for (const t of leagueTeams || []) {
+    teamBudgets.set(t.id, parseFloat(String(t.budget_remaining)) || 0);
+  }
+  const teamSpent = new Map<string, number>(); // winning_bid sum per team, this auction
+  const canAfford = (teamId: string, bidAmount: number): boolean => {
+    const budget = teamBudgets.get(teamId) ?? 0;
+    const spent = teamSpent.get(teamId) ?? 0;
+    return spent + bidAmount <= budget + 0.001; // tiny epsilon for float math
+  };
+
   // 2. Get current standings for tie-breaking
   const { data: standings } = await supabase
     .rpc('get_league_standings', { p_league_id: leagueId });
@@ -154,6 +174,10 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
       console.log(`  Bidder ${bidIndex + 1}: team=${bid.team_id}, amount=$${bid.amount}, priority=${bid.priority}, currentWins=${currentWins}, assignmentsCount=${currentTeamAssignments.length}`);
 
       if (currentWins < maxMoviesPerTeam) {
+        if (!canAfford(bid.team_id, bid.amount)) {
+          console.log(`  -> SKIPPED: team ${bid.team_id} can't afford $${bid.amount} (spent $${teamSpent.get(bid.team_id) ?? 0} / budget $${teamBudgets.get(bid.team_id) ?? 0})`);
+          continue;
+        }
         // Team has room, assign directly
         const assignment: MovieAssignment = {
           teamId: bid.team_id,
@@ -165,7 +189,8 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
         currentTeamAssignments.push(assignment);
         teamAssignments.set(bid.team_id, currentTeamAssignments);
         teamWinCount.set(bid.team_id, currentWins + 1);
-        console.log(`  -> ASSIGNED directly (team now has ${currentWins + 1} movies)`);
+        teamSpent.set(bid.team_id, (teamSpent.get(bid.team_id) ?? 0) + bid.amount);
+        console.log(`  -> ASSIGNED directly (team now has ${currentWins + 1} movies, spent $${teamSpent.get(bid.team_id)})`);
         movieAssigned = true;
         break;
       } else {
@@ -224,6 +249,16 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
         if (shouldSwap && lowestPriorityIdx >= 0) {
           // Remove the old assignment from the main list
           const removedAssignment = currentTeamAssignments[lowestPriorityIdx];
+
+          // Budget check: would swapping (dropping old cost, adding new cost)
+          // push the team past their budget? If so, skip this bidder so the
+          // next bidder on the same movie (or a later pass) can pick it up.
+          const projectedSpent = (teamSpent.get(bid.team_id) ?? 0) - removedAssignment.winningBid + bid.amount;
+          if (projectedSpent > (teamBudgets.get(bid.team_id) ?? 0) + 0.001) {
+            console.log(`  -> NO SWAP: team ${bid.team_id} swap would exceed budget (projected $${projectedSpent} > $${teamBudgets.get(bid.team_id) ?? 0})`);
+            continue;
+          }
+
           const mainIdx = assignments.findIndex(
             (a) => a.movieId === removedAssignment.movieId && a.teamId === removedAssignment.teamId
           );
@@ -240,11 +275,12 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
           };
           assignments.push(newAssignment);
 
-          // Update team's assignments
+          // Update team's assignments and budget tally
           currentTeamAssignments.splice(lowestPriorityIdx, 1, newAssignment);
           teamAssignments.set(bid.team_id, currentTeamAssignments);
+          teamSpent.set(bid.team_id, projectedSpent);
 
-          console.log(`  -> SWAPPED: removed ${removedAssignment.movieId}, added ${movieId}`);
+          console.log(`  -> SWAPPED: removed ${removedAssignment.movieId}, added ${movieId} (team spent now $${projectedSpent})`);
           // Note: The removed movie will be processed again in a later pass
           // to find its new owner (next highest bidder who's eligible)
           movieAssigned = true;
@@ -278,6 +314,14 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
 
           // Remove the old assignment
           const removedAssignment = currentTeamAssignments[lowestValueIdx];
+
+          // Budget check: even a forced swap must stay within budget.
+          const projectedSpent = (teamSpent.get(bid.team_id) ?? 0) - removedAssignment.winningBid + bid.amount;
+          if (projectedSpent > (teamBudgets.get(bid.team_id) ?? 0) + 0.001) {
+            console.log(`  -> FORCED SWAP SKIPPED: team ${bid.team_id} swap would exceed budget (projected $${projectedSpent})`);
+            continue;
+          }
+
           const mainIdx = assignments.findIndex(
             (a) => a.movieId === removedAssignment.movieId && a.teamId === removedAssignment.teamId
           );
@@ -294,11 +338,12 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
           };
           assignments.push(newAssignment);
 
-          // Update team's assignments
+          // Update team's assignments and budget tally
           currentTeamAssignments.splice(lowestValueIdx, 1, newAssignment);
           teamAssignments.set(bid.team_id, currentTeamAssignments);
+          teamSpent.set(bid.team_id, projectedSpent);
 
-          console.log(`  -> FORCED SWAP: team ${bid.team_id} removed ${removedAssignment.movieId} ($${removedAssignment.winningBid}), added ${movieId} ($${bid.amount})`);
+          console.log(`  -> FORCED SWAP: team ${bid.team_id} removed ${removedAssignment.movieId} ($${removedAssignment.winningBid}), added ${movieId} ($${bid.amount}, team spent now $${projectedSpent})`);
           movieAssigned = true;
           break;
         }
@@ -354,6 +399,10 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
       for (const bid of movieBids) {
         const currentWins = teamWinCount.get(bid.team_id) || 0;
         if (currentWins < maxMoviesPerTeam) {
+          if (!canAfford(bid.team_id, bid.amount)) {
+            console.log(`    Skipping team ${bid.team_id}: can't afford $${bid.amount}`);
+            continue;
+          }
           const assignment: MovieAssignment = {
             teamId: bid.team_id,
             movieId: movieId,
@@ -365,7 +414,8 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
           currentTeamAssignments.push(assignment);
           teamAssignments.set(bid.team_id, currentTeamAssignments);
           teamWinCount.set(bid.team_id, currentWins + 1);
-          console.log(`    -> Assigned to team ${bid.team_id} (had room)`);
+          teamSpent.set(bid.team_id, (teamSpent.get(bid.team_id) ?? 0) + bid.amount);
+          console.log(`    -> Assigned to team ${bid.team_id} (had room, spent now $${teamSpent.get(bid.team_id)})`);
           assigned = true;
           reassignmentsMade = true;
           break;
@@ -398,6 +448,12 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
           // Swap if this movie has better priority
           if (thisPriority < lowestPriority && lowestPriorityIdx >= 0) {
             const removedAssignment = currentTeamAssignments[lowestPriorityIdx];
+            const projectedSpent = (teamSpent.get(bid.team_id) ?? 0) - removedAssignment.winningBid + bid.amount;
+            if (projectedSpent > (teamBudgets.get(bid.team_id) ?? 0) + 0.001) {
+              console.log(`    Skipping swap for team ${bid.team_id}: would exceed budget (projected $${projectedSpent})`);
+              continue;
+            }
+
             const mainIdx = assignments.findIndex(
               (a) => a.movieId === removedAssignment.movieId && a.teamId === removedAssignment.teamId
             );
@@ -414,8 +470,9 @@ export async function resolveAuction(auctionId: string): Promise<MovieAssignment
             assignments.push(newAssignment);
             currentTeamAssignments.splice(lowestPriorityIdx, 1, newAssignment);
             teamAssignments.set(bid.team_id, currentTeamAssignments);
+            teamSpent.set(bid.team_id, projectedSpent);
 
-            console.log(`    -> Swapped for team ${bid.team_id}: removed ${removedAssignment.movieId}, added ${movieId}`);
+            console.log(`    -> Swapped for team ${bid.team_id}: removed ${removedAssignment.movieId}, added ${movieId} (spent now $${projectedSpent})`);
             assigned = true;
             reassignmentsMade = true;
             break;
