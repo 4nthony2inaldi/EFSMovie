@@ -465,6 +465,13 @@ export default function AuctionDetailPage({
 
   const seasonProgress = calculateRemainingMovies();
 
+  // On the final auction of the season there's nothing to save budget for, so
+  // teams can bid above what their top-2 wins would cost. Any wins past their
+  // budget just push budget_remaining negative, which doesn't matter after
+  // the season ends.
+  const isLastAuction = seasonProgress?.remainingAuctions === 1;
+  const budgetBlocksSubmit = isOverBudget && !isLastAuction;
+
   // Show results if resolved
   if (auction.status === 'resolved' && results) {
     return (
@@ -899,10 +906,10 @@ export default function AuctionDetailPage({
                     )}
                     <button
                       onClick={submitBids}
-                      disabled={submitting || isOverBudget || !hasEnoughBids || !hasUnsavedChanges()}
+                      disabled={submitting || budgetBlocksSubmit || !hasEnoughBids || !hasUnsavedChanges()}
                       className={cn(
                         "flex items-center gap-1.5 sm:gap-2 px-3 sm:px-6 py-2 sm:py-2.5 rounded-lg font-medium transition-colors text-xs sm:text-sm",
-                        isOverBudget
+                        budgetBlocksSubmit
                           ? "bg-red-100 text-red-700 cursor-not-allowed"
                           : !hasEnoughBids
                             ? "bg-red-100 text-red-700 cursor-not-allowed"
@@ -917,10 +924,10 @@ export default function AuctionDetailPage({
                         <Send className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
                       )}
                       <span className="hidden sm:inline">
-                        {submitting ? 'Submitting...' : isOverBudget ? 'Over Budget!' : !hasEnoughBids ? `Need ${minRequiredBids - nonZeroBidCount} More` : 'Submit Bids'}
+                        {submitting ? 'Submitting...' : budgetBlocksSubmit ? 'Over Budget!' : !hasEnoughBids ? `Need ${minRequiredBids - nonZeroBidCount} More` : isOverBudget ? 'Submit (Over Budget — Final Auction)' : 'Submit Bids'}
                       </span>
                       <span className="sm:hidden">
-                        {submitting ? '...' : isOverBudget ? 'Over!' : 'Submit'}
+                        {submitting ? '...' : budgetBlocksSubmit ? 'Over!' : 'Submit'}
                       </span>
                     </button>
                   </div>
