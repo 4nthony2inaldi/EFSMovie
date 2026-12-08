@@ -91,15 +91,19 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Fetch the actual movie data for owned movies released in last 90 days
+    // Fetch owned movies released in the last 90 days that need a refresh.
+    // Order by box_office_updated_at ASC NULLS FIRST so the stalest (and
+    // never-updated) movies always win the per-run slots, rather than the
+    // previous release_date DESC ordering that could starve older-release
+    // movies forever once the owned set grew past the row cap.
     const { data: movies, error } = await supabase
       .from('movies')
-      .select('id, title, tmdb_id, release_year, release_month, release_date, imdb_id')
+      .select('id, title, tmdb_id, release_year, release_month, release_date, imdb_id, box_office_updated_at')
       .in('id', movieIds)
       .gte('release_date', ninetyDaysAgo.toISOString().split('T')[0])
       .lte('release_date', today.toISOString().split('T')[0])
-      .order('release_date', { ascending: false })
-      .limit(20); // Limit to 20 movies per run to stay within execution limits
+      .order('box_office_updated_at', { ascending: true, nullsFirst: true })
+      .limit(30); // ~30 × (1.5s delay + ~5s scrape) ≈ 195s, within Vercel Pro's 300s cap
 
     if (error) {
       console.error('Failed to fetch movies:', error);
