@@ -74,7 +74,7 @@ export async function scrapeBoxOfficeData(imdbId: string): Promise<BoxOfficeData
     // We intentionally do NOT fall back to the largest dollar amount on the
     // page: for foreign films, that would be the international or worldwide
     // gross, which this app must not report as domestic.
-    const domesticSection = html.match(/DOMESTIC[^$(]{0,200}?\(\s*[\d.]+\s*%\s*\)[^$]*?\$([\d,]+)/i);
+    const domesticSection = html.match(/DOMESTIC[^$(]{0,200}?\(\s*(?:<[^>]*>\s*)?[\d.]+\s*%\s*(?:<\/[^>]*>\s*)?\)[^$]*?\$([\d,]+)/i);
     if (domesticSection) {
       data.domestic_box_office = parseMoney(domesticSection[1]);
     }

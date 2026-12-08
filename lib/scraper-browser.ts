@@ -423,7 +423,9 @@ async function scrapeBOMEnhanced(imdbId: string): Promise<{ result: BrowserScrap
     // Extract domestic box office from BOM's performance summary table.
     // We anchor on the "(xx.x%)" marker so we only pick up the summary cell
     // (never a tab label, nav link, or the international/worldwide gross).
-    const domesticMatch = html.match(/DOMESTIC[^$(]{0,200}?\(\s*[\d.]+\s*%\s*\)[^$]*?\$([\d,]+)/i);
+    // BOM now wraps the percent in a <span class="percent"> tag on some pages,
+    // so we allow an optional HTML tag pair inside the parens.
+    const domesticMatch = html.match(/DOMESTIC[^$(]{0,200}?\(\s*(?:<[^>]*>\s*)?[\d.]+\s*%\s*(?:<\/[^>]*>\s*)?\)[^$]*?\$([\d,]+)/i);
     if (domesticMatch) {
       result.domestic_box_office = parseMoney(domesticMatch[1]);
       console.log(`BOM found domestic: $${result.domestic_box_office}`);
